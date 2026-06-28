@@ -1,0 +1,6 @@
+# Exclude binaries and test artifacts
+bin/
+testdata/
+*_test.go
+.git/
+test/

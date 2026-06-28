@@ -1,0 +1,7 @@
+## Append samples of your project ##
+resources:
+- ai_v1alpha1_agentprofile.yaml
+- ai_v1alpha1_tooldefinition.yaml
+- ai_v1alpha1_toolaccesspolicy.yaml
+- ai_v1alpha1_toolexecution.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples
