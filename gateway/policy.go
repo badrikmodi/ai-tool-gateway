@@ -9,22 +9,20 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// AgentPolicy holds the allow/deny lists for a single agent.
 type AgentPolicy struct {
 	Allow []string `yaml:"allow"`
 	Deny  []string `yaml:"deny"`
 }
 
-type ToolPolicy struct {
-	BackendURL string `yaml:"backendUrl"`
-	Risk       string `yaml:"risk"`
-	ReadOnly   bool   `yaml:"readOnly"`
-}
-
+// PolicyDocument mirrors the ConfigMap written by the operator.
+// It only contains per-agent access rules; tool metadata lives in toolRegistry.
 type PolicyDocument struct {
 	Agents map[string]AgentPolicy `yaml:"agents"`
-	Tools  map[string]ToolPolicy  `yaml:"tools"`
 }
 
+// PolicyStore holds the current policy and reloads it from disk whenever the
+// underlying file changes (kubelet updates ConfigMap volume mounts in-place).
 type PolicyStore struct {
 	mu       sync.RWMutex
 	doc      *PolicyDocument
@@ -65,14 +63,12 @@ func (ps *PolicyStore) reload() error {
 	if doc.Agents == nil {
 		doc.Agents = make(map[string]AgentPolicy)
 	}
-	if doc.Tools == nil {
-		doc.Tools = make(map[string]ToolPolicy)
-	}
 	ps.doc = &doc
 	ps.lastMod = info.ModTime()
 	return nil
 }
 
+// StartWatcher polls the policy file every interval and reloads on change.
 func (ps *PolicyStore) StartWatcher(interval time.Duration) {
 	go func() {
 		for {
@@ -89,13 +85,7 @@ func (ps *PolicyStore) GetAgentPolicy(agent string) (AgentPolicy, bool) {
 	return p, ok
 }
 
-func (ps *PolicyStore) GetToolPolicy(tool string) (ToolPolicy, bool) {
-	ps.mu.RLock()
-	defer ps.mu.RUnlock()
-	t, ok := ps.doc.Tools[tool]
-	return t, ok
-}
-
+// AllowedTools returns the list of tools this agent is permitted to call.
 func (ps *PolicyStore) AllowedTools(agent string) []string {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
@@ -106,18 +96,14 @@ func (ps *PolicyStore) AllowedTools(agent string) []string {
 	return ap.Allow
 }
 
+// IsAllowed returns (true, reason) if the agent may call the tool.
 func (ps *PolicyStore) IsAllowed(agent, tool string) (bool, string) {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
 
-	ap, agentExists := ps.doc.Agents[agent]
-	if !agentExists {
+	ap, agentKnown := ps.doc.Agents[agent]
+	if !agentKnown {
 		return false, "unknown agent"
-	}
-
-	_, toolExists := ps.doc.Tools[tool]
-	if !toolExists {
-		return false, "unknown tool"
 	}
 
 	for _, d := range ap.Deny {
@@ -125,12 +111,10 @@ func (ps *PolicyStore) IsAllowed(agent, tool string) (bool, string) {
 			return false, fmt.Sprintf("agent is not allowed to call %s", tool)
 		}
 	}
-
 	for _, a := range ap.Allow {
 		if a == tool {
 			return true, "policy allowed tool"
 		}
 	}
-
 	return false, fmt.Sprintf("agent is not allowed to call %s", tool)
 }

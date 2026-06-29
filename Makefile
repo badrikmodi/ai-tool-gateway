@@ -68,11 +68,9 @@ kind-load:
 install-crds:
 	@echo "Installing CRDs..."
 	kubectl apply -f $(CRD_DIR)/
-	@echo "Waiting for CRDs to be established..."
-	@for crd in agentprofiles tooldefinitions toolaccesspolicies toolexecutions; do \
-		kubectl wait crd/$${crd}.ai.ai.security.dev \
-			--for=condition=Established --timeout=60s; \
-	done
+	@echo "Waiting for CRD to be established..."
+	kubectl wait crd/toolaccesspolicies.ai.ai.security.dev \
+		--for=condition=Established --timeout=60s
 
 deploy: install-crds
 	@echo "Deploying namespace..."
@@ -95,8 +93,7 @@ deploy: install-crds
 	kubectl rollout status deployment/db-service   -n $(NAMESPACE) --timeout=120s
 
 deploy-samples:
-	@echo "Deploying sample CRs (tools and policies)..."
-	kubectl apply -f $(MANIFEST_DIR)/tools.yaml
+	@echo "Deploying ToolAccessPolicy CRs..."
 	kubectl apply -f $(MANIFEST_DIR)/policies.yaml
 	@echo "Waiting for operator to reconcile ConfigMap..."
 	@for i in $$(seq 1 30); do \

@@ -21,7 +21,7 @@ type executeRequest struct {
 
 type executeResponse struct {
 	Decision string                 `json:"decision"`
-	Tool     string                 `json:"tool"`
+	Tool     string                 `json:"tool,omitempty"`
 	Result   map[string]interface{} `json:"result,omitempty"`
 	Reason   string                 `json:"reason,omitempty"`
 }
@@ -38,15 +38,17 @@ func (s *Server) handleListTools(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, executeResponse{Decision: "denied", Reason: "missing X-Agent-Name header"})
 		return
 	}
-	_, agentKnown := s.policy.GetAgentPolicy(agent)
-	if !agentKnown {
+	if _, known := s.policy.GetAgentPolicy(agent); !known {
 		writeJSON(w, http.StatusForbidden, executeResponse{Decision: "denied", Reason: "unknown agent"})
 		return
 	}
 	names := s.policy.AllowedTools(agent)
 	tools := make([]toolInfo, 0, len(names))
 	for _, n := range names {
-		tools = append(tools, toolInfo{Name: n})
+		// Only advertise tools that actually exist in the registry.
+		if _, ok := toolRegistry[n]; ok {
+			tools = append(tools, toolInfo{Name: n})
+		}
 	}
 	writeJSON(w, http.StatusOK, listToolsResponse{Tools: tools})
 }
@@ -64,6 +66,15 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 1. Tool must exist in the gateway's registry.
+	toolDef, toolKnown := toolRegistry[req.Tool]
+	if !toolKnown {
+		s.auditor.Record(agent, req.Tool, "denied", "unknown tool")
+		writeJSON(w, http.StatusOK, executeResponse{Decision: "denied", Tool: req.Tool, Reason: "unknown tool"})
+		return
+	}
+
+	// 2. Agent must be allowed by policy.
 	allowed, reason := s.policy.IsAllowed(agent, req.Tool)
 	if !allowed {
 		s.auditor.Record(agent, req.Tool, "denied", reason)
@@ -71,11 +82,9 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	toolPol, _ := s.policy.GetToolPolicy(req.Tool)
-
-	if toolPol.ReadOnly {
-		query, _ := req.Arguments["query"].(string)
-		if isWriteQuery(query) {
+	// 3. Enforce read-only constraint for write SQL statements.
+	if toolDef.ReadOnly {
+		if query, _ := req.Arguments["query"].(string); isWriteQuery(query) {
 			reason := req.Tool + " is read-only"
 			s.auditor.Record(agent, req.Tool, "denied", reason)
 			writeJSON(w, http.StatusOK, executeResponse{Decision: "denied", Tool: req.Tool, Reason: reason})
@@ -83,7 +92,8 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := BackendCall(toolPol.BackendURL, req.Arguments)
+	// 4. Forward to backend.
+	result, err := BackendCall(toolDef.BackendURL, req.Arguments)
 	if err != nil {
 		s.auditor.Record(agent, req.Tool, "denied", "backend error: "+err.Error())
 		writeJSON(w, http.StatusBadGateway, executeResponse{Decision: "denied", Tool: req.Tool, Reason: "backend error"})

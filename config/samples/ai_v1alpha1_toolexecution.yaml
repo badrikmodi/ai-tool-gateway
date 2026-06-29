@@ -1,9 +1,0 @@
-apiVersion: ai.ai.security.dev/v1alpha1
-kind: ToolExecution
-metadata:
-  labels:
-    app.kubernetes.io/name: ai-tool-gateway
-    app.kubernetes.io/managed-by: kustomize
-  name: toolexecution-sample
-spec:
-  # TODO(user): Add fields here

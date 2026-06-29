@@ -20,10 +20,11 @@ const (
 	targetNamespace     = "ai-system"
 )
 
-// PolicyDocument is the structure written into the ConfigMap.
+// PolicyDocument is the minimal structure written into the ConfigMap.
+// It only contains per-agent allow/deny lists. Tool backend details live
+// inside the gateway itself.
 type PolicyDocument struct {
 	Agents map[string]AgentPolicy `yaml:"agents"`
-	Tools  map[string]ToolPolicy  `yaml:"tools"`
 }
 
 type AgentPolicy struct {
@@ -31,15 +32,10 @@ type AgentPolicy struct {
 	Deny  []string `yaml:"deny"`
 }
 
-type ToolPolicy struct {
-	BackendURL string `yaml:"backendUrl"`
-	Risk       string `yaml:"risk"`
-	ReadOnly   bool   `yaml:"readOnly,omitempty"`
-}
-
-// PolicyReconciler reconciles all policy CRDs into a single ConfigMap.
-// +kubebuilder:rbac:groups=ai.ai.security.dev,resources=agentprofiles;tooldefinitions;toolaccesspolicies,verbs=get;list;watch
-// +kubebuilder:rbac:groups=ai.ai.security.dev,resources=agentprofiles/status;tooldefinitions/status;toolaccesspolicies/status,verbs=get;update;patch
+// PolicyReconciler watches ToolAccessPolicy CRs and reconciles them into a
+// single ConfigMap consumed by the Tool Gateway.
+//
+// +kubebuilder:rbac:groups=ai.ai.security.dev,resources=toolaccesspolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 type PolicyReconciler struct {
 	client.Client
@@ -50,10 +46,22 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	logger := log.FromContext(ctx)
 	logger.Info("Reconciling policy", "trigger", req.NamespacedName)
 
-	doc, err := r.buildPolicyDocument(ctx)
-	if err != nil {
-		logger.Error(err, "failed to build policy document")
-		return ctrl.Result{}, err
+	var policyList aiv1alpha1.ToolAccessPolicyList
+	if err := r.List(ctx, &policyList, client.InNamespace(targetNamespace)); err != nil {
+		return ctrl.Result{}, fmt.Errorf("list ToolAccessPolicies: %w", err)
+	}
+
+	doc := PolicyDocument{Agents: make(map[string]AgentPolicy)}
+	for _, tap := range policyList.Items {
+		allow := tap.Spec.Allow
+		if allow == nil {
+			allow = []string{}
+		}
+		deny := tap.Spec.Deny
+		if deny == nil {
+			deny = []string{}
+		}
+		doc.Agents[tap.Spec.AgentRef] = AgentPolicy{Allow: allow, Deny: deny}
 	}
 
 	data, err := yaml.Marshal(doc)
@@ -89,51 +97,9 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{}, nil
 }
 
-func (r *PolicyReconciler) buildPolicyDocument(ctx context.Context) (*PolicyDocument, error) {
-	doc := &PolicyDocument{
-		Agents: make(map[string]AgentPolicy),
-		Tools:  make(map[string]ToolPolicy),
-	}
-
-	var toolList aiv1alpha1.ToolDefinitionList
-	if err := r.List(ctx, &toolList, client.InNamespace(targetNamespace)); err != nil {
-		return nil, fmt.Errorf("list tools: %w", err)
-	}
-	for _, td := range toolList.Items {
-		doc.Tools[td.Spec.Name] = ToolPolicy{
-			BackendURL: td.Spec.Backend.URL,
-			Risk:       td.Spec.Risk,
-			ReadOnly:   td.Spec.Constraints.ReadOnly,
-		}
-	}
-
-	var policyList aiv1alpha1.ToolAccessPolicyList
-	if err := r.List(ctx, &policyList, client.InNamespace(targetNamespace)); err != nil {
-		return nil, fmt.Errorf("list policies: %w", err)
-	}
-	for _, tap := range policyList.Items {
-		allow := tap.Spec.Allow
-		if allow == nil {
-			allow = []string{}
-		}
-		deny := tap.Spec.Deny
-		if deny == nil {
-			deny = []string{}
-		}
-		doc.Agents[tap.Spec.AgentRef] = AgentPolicy{
-			Allow: allow,
-			Deny:  deny,
-		}
-	}
-
-	return doc, nil
-}
-
 func (r *PolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("policy-reconciler").
-		Watches(&aiv1alpha1.ToolAccessPolicy{}, enqueueAll()).
-		Watches(&aiv1alpha1.AgentProfile{}, enqueueAll()).
-		Watches(&aiv1alpha1.ToolDefinition{}, enqueueAll()).
+		For(&aiv1alpha1.ToolAccessPolicy{}).
 		Complete(r)
 }

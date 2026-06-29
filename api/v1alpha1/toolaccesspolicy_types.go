@@ -1,29 +1,25 @@
 package v1alpha1
 
-import (
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-)
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// ToolAccessPolicySpec defines which tools an agent is allowed or denied.
 type ToolAccessPolicySpec struct {
-	AgentRef string   `json:"agentRef"`
-	Allow    []string `json:"allow,omitempty"`
-	Deny     []string `json:"deny,omitempty"`
-}
-
-type ToolAccessPolicyStatus struct {
-	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
+	// AgentRef is the agent name (matches X-Agent-Name header / service account).
+	AgentRef string `json:"agentRef"`
+	// Allow lists tool names this agent may call.
+	Allow []string `json:"allow,omitempty"`
+	// Deny lists tool names this agent is explicitly blocked from calling.
+	Deny []string `json:"deny,omitempty"`
 }
 
 // +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=tap
+// +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.spec.agentRef`
 
 type ToolAccessPolicy struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-
-	Spec   ToolAccessPolicySpec   `json:"spec,omitempty"`
-	Status ToolAccessPolicyStatus `json:"status,omitempty"`
+	Spec              ToolAccessPolicySpec `json:"spec,omitempty"`
 }
 
 // +kubebuilder:object:root=true

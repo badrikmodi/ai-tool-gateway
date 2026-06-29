@@ -5,18 +5,8 @@ metadata:
   name: ai-tool-operator-manager-role
 rules:
   - apiGroups: ["ai.ai.security.dev"]
-    resources:
-      - agentprofiles
-      - tooldefinitions
-      - toolaccesspolicies
-      - toolexecutions
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["ai.ai.security.dev"]
-    resources:
-      - agentprofiles/status
-      - tooldefinitions/status
-      - toolaccesspolicies/status
-    verbs: ["get", "update", "patch"]
+    resources: ["toolaccesspolicies"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

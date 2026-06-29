@@ -5,10 +5,6 @@ import (
 	"net/http"
 	"os"
 	"time"
-
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 type Server struct {
@@ -19,7 +15,6 @@ type Server struct {
 func main() {
 	policyFile := envOrDefault("POLICY_FILE", "/etc/gateway/policy.yaml")
 	listenAddr := envOrDefault("LISTEN_ADDR", ":8080")
-	namespace := envOrDefault("NAMESPACE", "ai-system")
 	reloadInterval := 5 * time.Second
 
 	policy, err := newPolicyStoreWithRetry(policyFile, 60*time.Second)
@@ -29,11 +24,9 @@ func main() {
 	}
 	policy.StartWatcher(reloadInterval)
 
-	dynClient := buildDynClient()
-
 	srv := &Server{
 		policy:  policy,
-		auditor: NewAuditor(dynClient, namespace),
+		auditor: NewAuditor(),
 	}
 
 	mux := http.NewServeMux()
@@ -61,27 +54,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "server error: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-func buildDynClient() dynamic.Interface {
-	cfg, err := rest.InClusterConfig()
-	if err != nil {
-		kubeconfig := os.Getenv("KUBECONFIG")
-		if kubeconfig == "" {
-			kubeconfig = os.Getenv("HOME") + "/.kube/config"
-		}
-		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "no k8s config, audit disabled: %v\n", err)
-			return nil
-		}
-	}
-	dynClient, err := dynamic.NewForConfig(cfg)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "dynamic client error, audit disabled: %v\n", err)
-		return nil
-	}
-	return dynClient
 }
 
 func newPolicyStoreWithRetry(filePath string, maxWait time.Duration) (*PolicyStore, error) {
