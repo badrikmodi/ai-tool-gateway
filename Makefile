@@ -4,7 +4,6 @@ CRD_DIR        := config/crd/bases
 MANIFEST_DIR   := test/manifests
 IMG_OPERATOR   := ai-tool-gateway/operator:latest
 IMG_GATEWAY    := ai-tool-gateway/gateway:latest
-IMG_BACKENDS   := ai-tool-gateway/python-backends:latest
 
 # ── Go tooling ──────────────────────────────────────────────────────────────
 CONTROLLER_GEN := $(shell pwd)/bin/controller-gen
@@ -53,15 +52,13 @@ kind-delete:
 
 docker-build:
 	@echo "Building Docker images..."
-	docker build -f Dockerfile.operator   -t $(IMG_OPERATOR)  .
-	docker build -f Dockerfile.gateway    -t $(IMG_GATEWAY)   .
-	docker build -f Dockerfile.python-backends -t $(IMG_BACKENDS) .
+	docker build -f Dockerfile.operator -t $(IMG_OPERATOR) .
+	docker build -f Dockerfile.gateway  -t $(IMG_GATEWAY)  .
 
 kind-load:
 	@echo "Loading images into Kind..."
-	kind load docker-image $(IMG_OPERATOR)  --name $(CLUSTER_NAME)
-	kind load docker-image $(IMG_GATEWAY)   --name $(CLUSTER_NAME)
-	kind load docker-image $(IMG_BACKENDS)  --name $(CLUSTER_NAME)
+	kind load docker-image $(IMG_OPERATOR) --name $(CLUSTER_NAME)
+	kind load docker-image $(IMG_GATEWAY)  --name $(CLUSTER_NAME)
 
 # ── Kubernetes deployment ─────────────────────────────────────────────────────
 
@@ -79,18 +76,17 @@ deploy: install-crds
 	kubectl apply -f config/rbac/operator-rbac.yaml
 	@echo "Deploying operator..."
 	kubectl apply -f config/manager/manager.yaml
-	@echo "Deploying gateway..."
+	@echo "Deploying PostgreSQL..."
+	kubectl apply -f $(MANIFEST_DIR)/postgres.yaml
+	@echo "Deploying gateway (with JWT RBAC)..."
 	kubectl apply -f $(MANIFEST_DIR)/gateway.yaml
-	@echo "Deploying mock backends..."
-	kubectl apply -f $(MANIFEST_DIR)/mock-backends.yaml
 	@echo "Deploying agent service accounts..."
-	kubectl apply -f $(MANIFEST_DIR)/agents.yaml
+	kubectl apply -f $(MANIFEST_DIR)/serviceaccounts.yaml
 	@echo "Waiting for operator..."
 	kubectl rollout status deployment/ai-tool-operator-controller-manager \
 		-n $(NAMESPACE) --timeout=120s
-	@echo "Waiting for backends..."
-	kubectl rollout status deployment/logs-service -n $(NAMESPACE) --timeout=120s
-	kubectl rollout status deployment/db-service   -n $(NAMESPACE) --timeout=120s
+	@echo "Waiting for PostgreSQL..."
+	kubectl rollout status deployment/postgres -n $(NAMESPACE) --timeout=120s
 
 deploy-samples:
 	@echo "Deploying ToolAccessPolicy CRs..."

@@ -1,150 +1,158 @@
 # AI Tool Gateway
 
-A Kubernetes-native AI Tool Gateway with CRDs, an Operator, MCP-style tool access, and end-to-end testing on Kind.
+A Kubernetes-native gateway that gives AI agents **policy-controlled, identity-verified** access to real tools, exposed over the **Model Context Protocol (MCP, JSON-RPC 2.0)**. Runs and is tested end-to-end on a local Kind cluster.
 
 ## Architecture
 
 ```
-Python Agent
-    │
-    │  MCP-style HTTP
+AI Agent (pod)
+    │  POST /mcp/v1   (MCP JSON-RPC 2.0)
+    │  Authorization: Bearer <ServiceAccount JWT>
     ▼
 Go Tool Gateway
-    ├── authenticate agent   (X-Agent-Name header)
-    ├── list allowed tools   (GET /mcp/tools)
-    ├── authorize execution  (policy check)
-    ├── validate input       (read-only enforcement)
-    ├── route request        (forward to backend)
-    └── audit result         (ToolExecution CR)
+    ├── verify identity    (Kubernetes TokenReview — validates the JWT)
+    ├── list allowed tools (tools/list, filtered by policy)
+    ├── authorize call     (tools/call, deny-by-default policy check)
+    ├── enforce read-only  (blocks INSERT/UPDATE/DELETE/… on read-only tools)
+    ├── execute directly   (no backend hop — gateway owns the tool)
+    └── audit decision     (stdout structured log)
     │
-    ▼
-Python Mock Backends
-    ├── Logs Service  (:8081/fetch)
-    └── Database Service (:8082/query)
+    ├──► Kubernetes API   (logs.fetch — reads real pod logs)
+    └──► PostgreSQL       (database.query — runs real SQL)
 
 Control plane:
-    CRDs → Go Operator → ConfigMap → Gateway (hot reload)
+    ToolAccessPolicy CR → Go Operator → ConfigMap (ai-tool-gateway-policy) → Gateway hot-reload
 ```
+
+The gateway executes tools itself (single hop). Identity comes from the agent's Kubernetes ServiceAccount token, verified server-side — a caller cannot impersonate another agent by setting a header.
 
 ## Prerequisites
 
-- [Go](https://go.dev/) 1.21+
+- [Go](https://go.dev/) 1.26+
 - [Docker](https://www.docker.com/)
 - [Kind](https://kind.sigs.k8s.io/) v0.20+
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
-- [kubebuilder](https://book.kubebuilder.io/quick-start.html) v4+
 - Python 3.10+ with `pytest` (`pip install pytest`)
 
 ## Quickstart
 
 ```bash
-# 1. Create the Kind cluster
-make kind-create
-
-# 2. Build all Docker images
-make docker-build
-
-# 3. Load images into Kind (no registry needed)
-make kind-load
-
-# 4. Install CRDs and deploy all components
-make deploy
-
-# 5. Create sample agents, tools, and policies
-make deploy-samples
-
-# 6. Run end-to-end tests
-make test-e2e
+make kind-create     # create the Kind cluster
+make docker-build    # build operator + gateway images
+make kind-load       # load images into Kind (no registry needed)
+make deploy          # install CRD, operator, gateway, PostgreSQL, agent SAs
+make deploy-samples  # apply ToolAccessPolicy CRs
+make test-e2e        # run the pytest end-to-end suite
 ```
 
-## CRDs
+## The single CRD
 
-| Kind | Short | Description |
+Only one CRD drives the system — `ToolAccessPolicy`. Tool definitions and audit
+records are not CRDs (tools live in the gateway's built-in registry; audit is a log).
+
+```yaml
+apiVersion: ai.ai.security.dev/v1alpha1
+kind: ToolAccessPolicy
+metadata:
+  name: sre-agent-policy
+  namespace: ai-system
+spec:
+  agentRef: sre-agent      # matches the agent's ServiceAccount name
+  allow:
+    - logs.fetch
+  deny:
+    - database.query
+```
+
+## MCP API
+
+All traffic is JSON-RPC 2.0 to a single endpoint: `POST /mcp/v1`.
+
+| Method | Purpose |
+|---|---|
+| `initialize` | Handshake; returns server info + capabilities |
+| `tools/list` | Returns the tools this agent may call, each with a JSON Schema `inputSchema` |
+| `tools/call` | Executes a tool; returns an MCP `content` array (or `isError: true` on denial) |
+
+Example `tools/call`:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": { "name": "logs.fetch", "arguments": { "namespace": "ai-system" } }
+}
+```
+
+## Built-in tools
+
+| Tool | Backed by | Read-only |
 |---|---|---|
-| `AgentProfile` | `ap` | AI agent identity |
-| `ToolDefinition` | `td` | Tool exposed by the gateway |
-| `ToolAccessPolicy` | `tap` | Which agent can call which tools |
-| `ToolExecution` | `te` | Audit record of every tool call |
+| `logs.fetch` | Kubernetes API (real pod logs) | yes |
+| `database.query` | PostgreSQL (real SQL) | yes — write statements rejected |
 
-## API
+## Identity & authentication
 
-### List tools
-```
-GET /mcp/tools
-X-Agent-Name: sre-agent
-```
-
-### Execute tool
-```
-POST /mcp/tools/execute
-X-Agent-Name: sre-agent
-Content-Type: application/json
-
-{"tool": "logs.fetch", "arguments": {"namespace": "default", "pod": "example-app"}}
-```
+- **Primary:** `Authorization: Bearer <token>` where the token is a Kubernetes
+  ServiceAccount JWT. The gateway verifies it via the `TokenReview` API and maps
+  the ServiceAccount name to a `ToolAccessPolicy`. In-cluster pods get this token
+  automatically at `/var/run/secrets/kubernetes.io/serviceaccount/token`.
+- **Dev fallback:** the unverified `X-Agent-Name` header is honored only when the
+  gateway is started with `ALLOW_HEADER_AUTH=true`. Off by default.
 
 ## Policy model
 
-- Deny by default.
-- `ToolAccessPolicy.spec.allow` lists tools an agent may call.
-- `ToolAccessPolicy.spec.deny` explicitly blocks tools.
-- `ToolDefinition.spec.constraints.readOnly: true` rejects write queries (INSERT/UPDATE/DELETE/DROP/ALTER/CREATE/TRUNCATE) before they reach the backend.
-- Policy changes propagate via ConfigMap without restarting agents or the gateway.
+- **Deny by default.**
+- `spec.allow` lists callable tools; `spec.deny` explicitly blocks them.
+- Read-only tools reject `INSERT/UPDATE/DELETE/DROP/ALTER/CREATE/TRUNCATE`.
+- Policy changes propagate through the ConfigMap and hot-reload in the gateway —
+  no agent or gateway restart required.
 
 ## Troubleshooting
 
 ```bash
-# Check pod status
 kubectl -n ai-system get pods
-
-# Gateway logs
 kubectl -n ai-system logs deploy/ai-tool-gateway
-
-# Operator logs
 kubectl -n ai-system logs deploy/ai-tool-operator-controller-manager
-
-# Inspect generated policy
 kubectl -n ai-system get configmap ai-tool-gateway-policy -o yaml
 
-# List audit records
-kubectl -n ai-system get toolexecutions
-
-# Quick curl test (run from your laptop via port-forward)
+# Manual MCP call via port-forward + a real token
 kubectl -n ai-system port-forward svc/ai-tool-gateway 8080:80 &
-curl -s -H "X-Agent-Name: sre-agent" http://localhost:8080/mcp/tools | jq .
-curl -s -H "X-Agent-Name: sre-agent" -X POST \
-  -H "Content-Type: application/json" \
-  -d '{"tool":"logs.fetch","arguments":{"namespace":"default","pod":"test"}}' \
-  http://localhost:8080/mcp/tools/execute | jq .
+TOKEN=$(kubectl -n ai-system create token sre-agent)
+curl -s -X POST http://localhost:8080/mcp/v1 \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq .
 ```
 
 ## Project structure
 
 ```
 ai-tool-gateway/
-├── api/v1alpha1/          # CRD types (AgentProfile, ToolDefinition, ToolAccessPolicy, ToolExecution)
+├── api/v1alpha1/          # ToolAccessPolicy CRD type
 ├── cmd/main.go            # Operator entrypoint
-├── internal/controller/   # Operator reconcilers
+├── internal/controller/   # PolicyReconciler (CR → ConfigMap)
 ├── gateway/               # Tool Gateway (Go HTTP server)
-│   ├── main.go
+│   ├── main.go            # Server bootstrap + routing
+│   ├── jsonrpc.go         # JSON-RPC 2.0 types + MCP dispatcher
+│   ├── handlers.go        # initialize / tools/list / tools/call
+│   ├── auth.go            # Bearer JWT (primary) + header fallback
+│   ├── identity.go        # TokenReview-based JWT verification
 │   ├── policy.go          # Policy store with hot reload
-│   ├── auth.go            # Agent identity extraction
-│   ├── handlers.go        # /mcp/tools and /mcp/tools/execute
-│   └── audit.go           # ToolExecution CR creation + backend calls
+│   ├── executor.go        # Built-in tool registry + direct execution
+│   └── audit.go           # Decision logging
 ├── python/
 │   ├── agents/            # Demo agents (sre_agent.py, analyst_agent.py)
-│   ├── backends/          # Mock services (logs_service.py, db_service.py)
-│   └── sdk/client.py      # Python SDK
+│   └── sdk/client.py      # Python MCP SDK (auto-reads in-cluster token)
 ├── config/
 │   ├── crd/bases/         # Generated CRD YAML
 │   ├── rbac/              # Operator RBAC
 │   └── manager/           # Operator Deployment
 ├── test/
 │   ├── kind/kind-config.yaml
-│   ├── manifests/         # Kubernetes manifests for deployment
-│   └── e2e/test_e2e.py    # 17 pytest end-to-end tests
+│   ├── manifests/         # namespace, gateway, postgres, serviceaccounts, policies
+│   └── e2e/test_e2e.py    # pytest end-to-end suite
 ├── Dockerfile.operator
 ├── Dockerfile.gateway
-├── Dockerfile.python-backends
 └── Makefile
 ```

@@ -5,11 +5,14 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"k8s.io/client-go/kubernetes"
 )
 
 type Server struct {
 	policy  *PolicyStore
 	auditor *Auditor
+	k8s     *kubernetes.Clientset
 }
 
 func main() {
@@ -30,23 +33,12 @@ func main() {
 	srv := &Server{
 		policy:  policy,
 		auditor: NewAuditor(),
+		k8s:     k8sClient,
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp/tools", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		srv.handleListTools(w, r)
-	})
-	mux.HandleFunc("/mcp/tools/execute", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		srv.handleExecuteTool(w, r)
-	})
+	// Single MCP endpoint — all JSON-RPC 2.0 methods go here.
+	mux.HandleFunc("/mcp/v1", srv.handleMCP)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

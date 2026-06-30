@@ -5,6 +5,7 @@ metadata:
   name: ai-tool-gateway
   namespace: ai-system
 ---
+# Namespace-scoped: read pods and logs in ai-system
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -24,6 +25,30 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: ai-tool-gateway
+subjects:
+  - kind: ServiceAccount
+    name: ai-tool-gateway
+    namespace: ai-system
+---
+# Cluster-scoped: verify agent tokens via TokenReview API.
+# TokenReview is a non-namespaced resource so it requires a ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ai-tool-gateway-token-reviewer
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ai-tool-gateway-token-reviewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ai-tool-gateway-token-reviewer
 subjects:
   - kind: ServiceAccount
     name: ai-tool-gateway
@@ -54,8 +79,15 @@ spec:
           env:
             - name: POLICY_FILE
               value: /etc/gateway/policy.yaml
+            # Password is pulled from the postgres-secret rather than hardcoded,
+            # then interpolated into the DSN via $(VAR) substitution.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
             - name: DATABASE_URL
-              value: postgresql://gateway:gateway123@postgres.ai-system.svc.cluster.local:5432/gateway
+              value: postgresql://gateway:$(POSTGRES_PASSWORD)@postgres.ai-system.svc.cluster.local:5432/gateway
           volumeMounts:
             - name: policy
               mountPath: /etc/gateway

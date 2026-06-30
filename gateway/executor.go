@@ -19,9 +19,12 @@ import (
 type ToolExecutor func(args map[string]interface{}) (map[string]interface{}, error)
 
 // ToolDef describes a tool the gateway owns end-to-end.
+// Description and InputSchema are surfaced to MCP clients via tools/list.
 type ToolDef struct {
-	ReadOnly bool
-	Execute  ToolExecutor
+	Description string
+	InputSchema map[string]any
+	ReadOnly    bool
+	Execute     ToolExecutor
 }
 
 var (
@@ -57,8 +60,31 @@ var toolRegistry map[string]ToolDef
 
 func buildToolRegistry() map[string]ToolDef {
 	return map[string]ToolDef{
-		"logs.fetch":     {Execute: executeFetchLogs},
-		"database.query": {Execute: executeDBQuery, ReadOnly: true},
+		"logs.fetch": {
+			Description: "Fetch recent log lines from a Kubernetes pod. Omit pod to list available pods.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"namespace":  map[string]any{"type": "string", "description": "Kubernetes namespace", "default": "ai-system"},
+					"pod":        map[string]any{"type": "string", "description": "Pod name (omit to list pods)"},
+					"container":  map[string]any{"type": "string", "description": "Container name (optional)"},
+					"tail_lines": map[string]any{"type": "integer", "description": "Number of log lines to return", "default": 50},
+				},
+			},
+			Execute: executeFetchLogs,
+		},
+		"database.query": {
+			Description: "Run a read-only SQL SELECT query against the gateway database.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "SQL SELECT statement"},
+				},
+				"required": []string{"query"},
+			},
+			ReadOnly: true,
+			Execute:  executeDBQuery,
+		},
 	}
 }
 
