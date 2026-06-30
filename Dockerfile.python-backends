@@ -1,8 +1,0 @@
-FROM python:3.12-slim
-
-RUN pip install --no-cache-dir psycopg2-binary kubernetes
-
-WORKDIR /app
-COPY python/ .
-
-CMD ["python3", "/app/backends/logs_service.py"]
