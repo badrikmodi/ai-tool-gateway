@@ -17,6 +17,9 @@ func main() {
 	listenAddr := envOrDefault("LISTEN_ADDR", ":8080")
 	reloadInterval := 5 * time.Second
 
+	initClients()
+	toolRegistry = buildToolRegistry()
+
 	policy, err := newPolicyStoreWithRetry(policyFile, 60*time.Second)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load policy after retries: %v\n", err)

@@ -92,11 +92,11 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. Forward to backend.
-	result, err := BackendCall(toolDef.BackendURL, req.Arguments)
+	// 4. Execute the tool directly.
+	result, err := toolDef.Execute(req.Arguments)
 	if err != nil {
-		s.auditor.Record(agent, req.Tool, "denied", "backend error: "+err.Error())
-		writeJSON(w, http.StatusBadGateway, executeResponse{Decision: "denied", Tool: req.Tool, Reason: "backend error"})
+		s.auditor.Record(agent, req.Tool, "denied", "execution error: "+err.Error())
+		writeJSON(w, http.StatusInternalServerError, executeResponse{Decision: "denied", Tool: req.Tool, Reason: err.Error()})
 		return
 	}
 
