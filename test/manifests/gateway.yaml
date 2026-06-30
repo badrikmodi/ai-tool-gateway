@@ -1,0 +1,116 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-tool-gateway
+  namespace: ai-system
+---
+# Namespace-scoped: read pods and logs in ai-system
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ai-tool-gateway
+  namespace: ai-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ai-tool-gateway
+  namespace: ai-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ai-tool-gateway
+subjects:
+  - kind: ServiceAccount
+    name: ai-tool-gateway
+    namespace: ai-system
+---
+# Cluster-scoped: verify agent tokens via TokenReview API.
+# TokenReview is a non-namespaced resource so it requires a ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ai-tool-gateway-token-reviewer
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ai-tool-gateway-token-reviewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ai-tool-gateway-token-reviewer
+subjects:
+  - kind: ServiceAccount
+    name: ai-tool-gateway
+    namespace: ai-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-tool-gateway
+  namespace: ai-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-tool-gateway
+  template:
+    metadata:
+      labels:
+        app: ai-tool-gateway
+    spec:
+      serviceAccountName: ai-tool-gateway
+      containers:
+        - name: gateway
+          image: ai-tool-gateway/gateway:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+          env:
+            - name: POLICY_FILE
+              value: /etc/gateway/policy.yaml
+            # Password is pulled from the postgres-secret rather than hardcoded,
+            # then interpolated into the DSN via $(VAR) substitution.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: postgresql://gateway:$(POSTGRES_PASSWORD)@postgres.ai-system.svc.cluster.local:5432/gateway
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/gateway
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+      volumes:
+        - name: policy
+          configMap:
+            name: ai-tool-gateway-policy
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-tool-gateway
+  namespace: ai-system
+spec:
+  selector:
+    app: ai-tool-gateway
+  ports:
+    - port: 80
+      targetPort: 8080

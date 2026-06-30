@@ -1,0 +1,24 @@
+---
+apiVersion: ai.ai.security.dev/v1alpha1
+kind: ToolAccessPolicy
+metadata:
+  name: sre-agent-policy
+  namespace: ai-system
+spec:
+  agentRef: sre-agent
+  allow:
+    - logs.fetch
+  deny:
+    - database.query
+---
+apiVersion: ai.ai.security.dev/v1alpha1
+kind: ToolAccessPolicy
+metadata:
+  name: analyst-agent-policy
+  namespace: ai-system
+spec:
+  agentRef: analyst-agent
+  allow:
+    - database.query
+  deny:
+    - logs.fetch
